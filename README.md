@@ -1,4 +1,4 @@
-# FileMover v1.0.0
+# FileMover v1.1.0
 
 Windows desktop file watcher for industrial test rigs: Python + Rust + local HTML/CSS/JavaScript (PyWebView). No browser or web server required.
 
@@ -23,3 +23,8 @@ Install 64-bit Python 3.12, Rust stable (MSVC toolchain and required Visual C++ 
 
 ## Tests
 `python -m unittest discover -s tests -v` validates previous, new and updated files, extension filtering, quiet timing, conflict handling, server recovery, durable history, multiple mappings, failed writes, and recreation of missing server files. Actual SMB and Windows GUI validation should be performed at the rig before production use.
+
+## Transfer modes (v1.1)
+Each folder mapping selects Continuous watcher, Interval based, Empty TXT trigger, or Delayed TXT trigger. Interval runs immediately at startup, then waits the configured seconds following completion of a cycle. A cycle waits for outstanding files to stabilize and retries failures without overlapping.
+For a TXT handshake, create a separate trigger directory; in FileMover select it and a pattern such as Transfer*.txt. LabVIEW must close all files before creating an empty, unique marker (e.g. Transfer_000123.txt), ideally by renaming a temporary file after closing it. Shared trigger directory mappings must use the same pattern. The oldest marker is handled first; only a zero-byte matching TXT is removed when every enabled trigger mapping reports all eligible files synchronized. Original data is never deleted. Delay mode uses the marker's last modification time. A marker is a request to sync all configured eligible files, not a per-test manifest; continuously changing files may delay its acknowledgement. Do not modify or reuse markers while pending, and do not edit/disable mappings with pending markers.
+Active SQL MDF/LDF/NDF database files are explicitly rejected. SQL-to-SQL record synchronization is not included in this build; native completed .bak files can be configured as ordinary file copies.

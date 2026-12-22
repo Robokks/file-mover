@@ -1,4 +1,4 @@
-import tempfile, unittest
+import tempfile, unittest, os, time
 from pathlib import Path
 from unittest.mock import patch
 from engine import Engine, validate
@@ -71,6 +71,61 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual((self.dst/"nested"/"x.MDP").read_bytes(),b"x")
         self.assertEqual((dst2/"x.tdms").read_bytes(),b"y")
         self.assertIsNotNone(self.engine.snapshot()["storage"][self.job["id"]]["server"])
+    def trigger_setup(self,mode="trigger",delay=0):
+        self.triggers=self.root/"triggers"; self.triggers.mkdir()
+        self.job=dict(self.job,mode=mode,trigger=str(self.triggers),pattern="Transfer*.txt",delay=delay)
+        self.engine.save([self.job]); self.job=self.engine.jobs[0]
+    def tick(self,advance=2):
+        self.clock+=advance
+        with patch("engine.time.monotonic",return_value=self.clock): self.engine.tick()
+    def test_empty_trigger_and_nonempty_ignored(self):
+        self.trigger_setup()
+        f=self.src/"a.tdms"; f.write_bytes(b"data")
+        nonempty=self.triggers/"Transfer_bad.txt"; nonempty.write_text("not empty")
+        self.tick(); self.tick()
+        self.assertFalse((self.dst/f.name).exists())
+        marker=self.triggers/"Transfer_001.txt"; marker.touch()
+        self.tick(); self.tick()
+        self.assertFalse(marker.exists())
+        self.assertTrue(nonempty.exists())
+        self.assertEqual((self.dst/f.name).read_bytes(),b"data")
+        self.assertTrue(f.exists())
+    def test_trigger_waits_for_all_mappings_and_retry(self):
+        self.trigger_setup()
+        s2=self.root/"local2"; d2=self.root/"server2"; s2.mkdir(); d2.mkdir()
+        self.engine.save([self.job,dict(self.job,id=None,name="Rig2",source=str(s2),destination=str(d2))])
+        (self.src/"a.tdms").write_bytes(b"a"); (s2/"b.tdms").write_bytes(b"b")
+        marker=self.triggers/"Transfer_002.txt"; marker.touch()
+        d2.rmdir(); self.tick(); self.tick()
+        self.assertTrue(marker.exists()); self.assertTrue((self.dst/"a.tdms").exists())
+        d2.mkdir(); self.tick(); self.tick()
+        self.assertFalse(marker.exists()); self.assertTrue((d2/"b.tdms").exists())
+    def test_delayed_trigger(self):
+        self.trigger_setup("delay",30)
+        (self.src/"a.tdms").write_bytes(b"a")
+        marker=self.triggers/"Transfer_003.txt"; marker.touch()
+        self.tick(); self.tick(); self.assertTrue(marker.exists()); self.assertFalse((self.dst/"a.tdms").exists())
+        with patch("engine.time.time_ns",return_value=marker.stat().st_mtime_ns+31_000_000_000):
+            self.tick(); self.tick()
+        self.assertFalse(marker.exists())
+    def test_interval_waits(self):
+        self.engine.save([dict(self.job,mode="interval",period=60)])
+        (self.src/"a.tdms").write_bytes(b"a"); self.tick(); self.tick()
+        self.assertTrue((self.dst/"a.tdms").exists())
+        (self.src/"b.tdms").write_bytes(b"b"); self.tick(); self.tick()
+        self.assertFalse((self.dst/"b.tdms").exists())
+        self.tick(60); self.tick()
+        self.assertTrue((self.dst/"b.tdms").exists())
+    def test_trigger_restart_recovery(self):
+        self.trigger_setup()
+        marker=self.triggers/"Transfer_004.txt"; marker.touch()
+        (self.src/"a.tdms").write_bytes(b"a")
+        self.tick(); self.engine.close()
+        self.engine=Engine(self.root/"state")
+        self.tick(); self.tick()
+        self.assertFalse(marker.exists()); self.assertTrue((self.dst/"a.tdms").exists())
+    def test_active_database_extensions_rejected(self):
+        with self.assertRaises(ValueError): validate([dict(self.job,extensions=".tdms,.mdf")])
     def test_reject_overlap(self):
         with self.assertRaises(ValueError): validate([dict(source=str(self.src),destination=str(self.src/"backup"))])
     def test_failed_verification_leaves_no_partial(self):
